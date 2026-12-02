@@ -759,6 +759,12 @@
       "Log in": ["Σύνδεση", "Log in", "Accedi", "Connexion", "Anmelden", "Iniciar sesión"],
       "Register": ["Εγγραφή", "Register", "Registrati", "S'inscrire", "Registrieren", "Registrarse"],
       "Monthly price": ["Μηνιαία τιμή", "Monthly price", "Prezzo mensile", "Prix mensuel", "Monatlicher Preis", "Precio mensual"],
+      "Unrecognized: {value}": ["Δεν αναγνωρίστηκε: {value}", "Unrecognized: {value}", "Non riconosciuto: {value}", "Non reconnu : {value}", "Nicht erkannt: {value}", "No reconocido: {value}"],
+      "Assumed euros": ["(υποθέσαμε ευρώ)", "(assumed euros)", "(euro presunti)", "(euros supposés)", "(Euro angenommen)", "(euros supuestos)"],
+      "Assumed US dollars": ["(υποθέσαμε δολάρια ΗΠΑ)", "(assumed US dollars)", "(dollari USA presunti)", "(dollars US supposés)", "(US-Dollar angenommen)", "(dólares estadounidenses supuestos)"],
+      "Assumed pounds": ["(υποθέσαμε λίρες)", "(assumed pounds)", "(sterline presunte)", "(livres supposées)", "(Pfund angenommen)", "(libras supuestas)"],
+      "Assumed square meters": ["(υποθέσαμε τ.μ.)", "(assumed square meters)", "(metri quadrati presunti)", "(mètres carrés supposés)", "(Quadratmeter angenommen)", "(metros cuadrados supuestos)"],
+      "Assumed square feet": ["(υποθέσαμε τ.π.)", "(assumed square feet)", "(piedi quadrati presunti)", "(pieds carrés supposés)", "(Quadratfuß angenommen)", "(pies cuadrados supuestos)"],
       "Quick AI filters": ["Γρήγορα φίλτρα AI", "Quick AI filters", "Filtri rapidi IA", "Filtres IA rapides", "Schnelle KI-Filter", "Filtros rápidos de IA"],
       "Currency": ["Νόμισμα", "Currency", "Valuta", "Devise", "Währung", "Moneda"],
       "Area units": ["Μονάδες εμβαδού", "Area units", "Unità di superficie", "Unités de surface", "Flächeneinheiten", "Unidades de superficie"],
@@ -1243,6 +1249,7 @@
     let properties = [];
     let currentSearchQuery = null;
     let currentSearchInterpretation = null;
+    let searchState = createEmptySearchState();
     const resultsCount = document.querySelector("#results-count");
     const emptyState = document.querySelector("#empty-state");
     const emptyStateHeading = document.querySelector("#empty-state-heading");
@@ -2214,7 +2221,7 @@
     }
 
     function normalizeMapLocation(value) {
-      return String(value ?? "").normalize("NFD").replace(/\p{Diacritic}/gu, "").toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+      return String(value ?? "").normalize("NFD").replace(/\p{Diacritic}/gu, "").toLocaleLowerCase().replace(/ς/g, "σ").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
     }
 
     function neighborhoodForLocation(location) {
@@ -2745,18 +2752,64 @@
       propertyGrid.replaceChildren();
     }
 
-    function getSearchTerms(query) {
-      return parseQuery(query, convertCurrency, activeCurrency).textTerms;
+    function getStateSearchTerms(state) {
+      const fillerWords = new Set(["στην", "στη", "στο", "σε", "με", "για", "και"]);
+      return state.preferences.flatMap((preference) => normalizeSearchText(preference)
+        .split(/\s+/u)
+        .filter((word) => word && !fillerWords.has(word)));
+    }
+
+    function createEmptySearchState() {
+      return {
+        areas: [],
+        minPrice: null,
+        maxPrice: null,
+        minBedrooms: null,
+        maxBedrooms: null,
+        minBathrooms: null,
+        maxBathrooms: null,
+        minSqm: null,
+        maxSqm: null,
+        preferences: []
+      };
+    }
+
+    function searchParserOptions() {
+      const propertyLocations = properties.flatMap((property) => [
+        property.location,
+        ...Object.values(property.localeContent || {}).flatMap((locale) => [locale.location]),
+        ...(translations[property.location] || [])
+      ]);
+      return {
+        convertCurrency,
+        assumedCurrency: activeCurrency || "EUR",
+        outputCurrency: "USD",
+        areaUnit: unitSelect.value,
+        locations: propertyLocations,
+        locationAliases: searchLocationAliasGroups()
+      };
+    }
+
+    function searchLocationAliasGroups() {
+      return [
+        { canonical: "Αθήνα", aliases: ["Athens", "Athina", "Αθήνα"] },
+        { canonical: "Θεσσαλονίκη", aliases: ["Thessaloniki", "Θεσσαλονίκη"] },
+        { canonical: "Πειραιάς", aliases: ["Piraeus", "Πειραιάς"] },
+        ...(window.MYHOME_MAP_DATA?.neighborhoods || []).map((neighborhood) => ({
+          canonical: neighborhood.name,
+          aliases: [neighborhood.name, ...neighborhood.aliases]
+        }))
+      ];
     }
 
     function normalizeSearchText(value) {
-      return String(value ?? "").normalize("NFD").replace(/\p{Diacritic}/gu, "").toLocaleLowerCase();
+      return String(value ?? "").normalize("NFD").replace(/\p{Diacritic}/gu, "").toLocaleLowerCase().replace(/ς/g, "σ");
     }
 
     function calculateMatchScore(property, terms) {
       if (!terms.length) return Number(property.baseScore);
       const searchableText = normalizeSearchText(propertySearchText(property));
-      const matches = terms.filter((term) => searchableText.includes(term));
+      const matches = terms.filter((term) => window.searchTextMatches(searchableText, term));
       return matches.length ? Math.min(99, Math.round(78 + (matches.length / terms.length) * 21)) : 0;
     }
 
@@ -2775,17 +2828,17 @@
     function updateResultCount() {
       const count = cards.filter((card) => !card.classList.contains("hidden")).length;
       const hasCriteria = currentSearchInterpretation
-        && (currentSearchInterpretation.textTerms.length > 0
-          || Object.entries(currentSearchInterpretation.filters).some(([key, value]) => key === "features" ? value.length > 0 : Boolean(value)));
+        && (getStateSearchTerms(searchState).length > 0
+          || Object.entries(searchState).some(([key, value]) => key === "areas" || key === "preferences" ? value.length > 0 : value !== null));
       resultsCount.textContent = hasCriteria ? `${count} ${t("homes matching")} “${promptInput.value.trim()}”` : resultsText(count);
     }
 
     function getLifestyleBreakdown(property) {
-      const terms = getSearchTerms(promptInput.value);
+      const terms = getStateSearchTerms(searchState);
       if (!terms.length) return t("This home was selected for its blend of neighborhood character, everyday convenience, and thoughtful living space.");
       const tags = property.tags.map(localizeTag);
-      const matchingTags = tags.filter((tag) => terms.some((term) => tag.toLowerCase().includes(term)));
-      const matchedTerms = terms.filter((term) => propertySearchText(property).includes(term));
+      const matchingTags = tags.filter((tag) => terms.some((term) => window.searchTextMatches(tag, term)));
+      const matchedTerms = terms.filter((term) => window.searchTextMatches(propertySearchText(property), term));
       const detail = matchingTags.length ? matchingTags.join(", ") : matchedTerms.join(", ");
       if (detail) {
         return {
@@ -3682,8 +3735,8 @@
 
     function comparisonInsights(property) {
       const localizedTags = property.tags.map(localizeTag);
-      const terms = getSearchTerms(promptInput.value);
-      const missingPreferences = terms.filter((term) => !propertySearchText(property).includes(term));
+      const terms = getStateSearchTerms(searchState);
+      const missingPreferences = terms.filter((term) => !window.searchTextMatches(propertySearchText(property), term));
       const pros = localizedTags.length ? localizedTags.join(", ") : t("Δεν έχει προστεθεί χαρακτηριστικό αναζήτησης για αξιολόγηση.");
       const cons = missingPreferences.length
         ? `${t("Λείπει από τα στοιχεία αγγελίας: ")}${missingPreferences.join(", ")}`
@@ -3967,111 +4020,108 @@
       if (!propertyModal.hidden && activeProperty) updatePropertyAnalytics(activeProperty);
     }
 
-    function propertyHasFeature(property, feature) {
-      return property.tags.some((tag) => {
-        const canonical = normalizedTag(tag);
-        return normalizeSearchText(canonical) === normalizeSearchText(feature)
-          || normalizeSearchText(translateFor(canonical, "en")) === normalizeSearchText(feature);
-      });
-    }
-
-    function matchesHardFilters(property, filters) {
-      if (filters.area) {
-        const area = Number(property.sqm);
-        if (filters.area.min !== null && area < filters.area.min) return false;
-        if (filters.area.max !== null && area > filters.area.max) return false;
-      }
-      if (filters.budget) {
-        const price = Number(property.price);
-        if (filters.budget.min !== null && price < filters.budget.min) return false;
-        if (filters.budget.max !== null && price > filters.budget.max) return false;
-      }
-      if (filters.bedrooms) {
-        const bedrooms = Number(property.bedrooms);
-        if (filters.bedrooms.min !== null && bedrooms < filters.bedrooms.min) return false;
-        if (filters.bedrooms.max !== null && bedrooms > filters.bedrooms.max) return false;
-      }
-      if (filters.bathrooms) {
-        const bathrooms = Number(property.bathrooms);
-        if (filters.bathrooms.min !== null && bathrooms < filters.bathrooms.min) return false;
-        if (filters.bathrooms.max !== null && bathrooms > filters.bathrooms.max) return false;
-      }
-      if (filters.features.some((feature) => !propertyHasFeature(property, feature))) return false;
-      if (filters.location) {
-        const searchLocation = normalizeSearchText(filters.location);
-        const propertyLocation = normalizeSearchText(`${localizedPropertyField(property, "location")} ${localizedPropertyField(property, "title")}`);
-        const neighborhood = neighborhoodForLocation(searchLocation);
+    function matchesHardFilters(property, state) {
+      const price = Number(property.price);
+      if (state.minPrice !== null && price < state.minPrice) return false;
+      if (state.maxPrice !== null && price > state.maxPrice) return false;
+      if (state.minBedrooms !== null && Number(property.bedrooms) < state.minBedrooms) return false;
+      if (state.maxBedrooms !== null && Number(property.bedrooms) > state.maxBedrooms) return false;
+      if (state.minBathrooms !== null && Number(property.bathrooms) < state.minBathrooms) return false;
+      if (state.maxBathrooms !== null && Number(property.bathrooms) > state.maxBathrooms) return false;
+      if (state.minSqm !== null && Number(property.sqm) < state.minSqm) return false;
+      if (state.maxSqm !== null && Number(property.sqm) > state.maxSqm) return false;
+      if (state.areas.length) {
+        const propertyLocation = normalizeSearchText(`${property.location} ${property.title} ${localizedPropertyField(property, "location")} ${localizedPropertyField(property, "title")}`);
         const coordinates = propertyCoordinates(property);
-        const cityLevel = neighborhood && /centre|center/.test(neighborhood.name.toLocaleLowerCase());
-        const maxLocationDistance = cityLevel ? 25000 : 4500;
-        const nearbyByCoordinates = neighborhood && coordinates
-          && distanceBetweenMeters(coordinates.lat, coordinates.lng, neighborhood.lat, neighborhood.lng) <= maxLocationDistance;
-        if (!propertyLocation.includes(searchLocation) && !nearbyByCoordinates) return false;
+        const matchesArea = state.areas.some((area) => {
+          const normalizedArea = normalizeSearchText(area);
+          const group = searchLocationAliasGroups().find((item) =>
+            [item.canonical, ...item.aliases].some((alias) => normalizeSearchText(alias) === normalizedArea));
+          const aliases = group ? [group.canonical, ...group.aliases] : [area];
+          const textMatch = aliases.some((alias) => propertyLocation.includes(normalizeSearchText(alias)));
+          const neighborhood = neighborhoodForLocation(normalizedArea);
+          const cityLevel = neighborhood && /centre|center/.test(neighborhood.name.toLocaleLowerCase());
+          const maxLocationDistance = cityLevel ? 25000 : 4500;
+          const nearbyByCoordinates = neighborhood && coordinates
+            && distanceBetweenMeters(coordinates.lat, coordinates.lng, neighborhood.lat, neighborhood.lng) <= maxLocationDistance;
+          return textMatch || nearbyByCoordinates;
+        });
+        if (!matchesArea) return false;
       }
       return true;
     }
 
-    function hardFilterFailures(property, filters) {
+    function hardFilterFailures(property, state) {
       const failures = [];
-      if (filters.area && !matchesHardFilters(property, { ...filters, budget: null, bedrooms: null, bathrooms: null, features: [], location: null })) {
-        const area = Number(property.sqm);
-        if ((filters.area.min !== null && area < filters.area.min) || (filters.area.max !== null && area > filters.area.max)) {
-          failures.push({ filter: "area", value: formatArea(area) });
-        }
+      const price = Number(property.price);
+      if ((state.minPrice !== null && price < state.minPrice) || (state.maxPrice !== null && price > state.maxPrice)) {
+        failures.push({ filter: "budget", value: formatCurrency(Number(property.price)) });
       }
-      if (filters.budget) {
-        const price = Number(property.price);
-        if ((filters.budget.min !== null && price < filters.budget.min) || (filters.budget.max !== null && price > filters.budget.max)) {
-          failures.push({ filter: "budget", value: formatCurrency(price) });
-        }
+      const bedrooms = Number(property.bedrooms);
+      if ((state.minBedrooms !== null && bedrooms < state.minBedrooms) || (state.maxBedrooms !== null && bedrooms > state.maxBedrooms)) {
+        failures.push({ filter: "bedrooms", value: `${bedrooms} ${t("bedsShort")}` });
       }
-      if (filters.bedrooms) {
-        const bedrooms = Number(property.bedrooms);
-        if ((filters.bedrooms.min !== null && bedrooms < filters.bedrooms.min) || (filters.bedrooms.max !== null && bedrooms > filters.bedrooms.max)) {
-          failures.push({ filter: "bedrooms", value: `${bedrooms} ${t("bedsShort")}` });
-        }
+      const bathrooms = Number(property.bathrooms);
+      if ((state.minBathrooms !== null && bathrooms < state.minBathrooms) || (state.maxBathrooms !== null && bathrooms > state.maxBathrooms)) {
+        failures.push({ filter: "bathrooms", value: `${bathrooms} ${t("bathsShort")}` });
       }
-      if (filters.bathrooms) {
-        const bathrooms = Number(property.bathrooms);
-        if ((filters.bathrooms.min !== null && bathrooms < filters.bathrooms.min) || (filters.bathrooms.max !== null && bathrooms > filters.bathrooms.max)) {
-          failures.push({ filter: "bathrooms", value: `${bathrooms} ${t("bathsShort")}` });
-        }
+      const sqm = Number(property.sqm);
+      if ((state.minSqm !== null && sqm < state.minSqm) || (state.maxSqm !== null && sqm > state.maxSqm)) {
+        failures.push({ filter: "area", value: formatArea(sqm) });
       }
-      filters.features.forEach((feature) => {
-        if (!propertyHasFeature(property, feature)) failures.push({ filter: localizeTag(feature), value: t("Not listed: ") + localizeTag(feature) });
-      });
-      if (filters.location && !matchesHardFilters(property, { ...filters, area: null, budget: null, bedrooms: null, bathrooms: null, features: [] })) {
+      if (state.areas.length && !matchesHardFilters(property, {
+        ...state, areas: [], minPrice: null, maxPrice: null, minBedrooms: null, maxBedrooms: null,
+        minBathrooms: null, maxBathrooms: null, minSqm: null, maxSqm: null
+      })) {
         failures.push({ filter: "location", value: localizedPropertyField(property, "location") });
       }
       return failures;
     }
 
     function renderSearchFilterChips() {
-      const filters = currentSearchInterpretation?.filters;
-      if (!filters) return;
+      const state = searchState;
       const chips = [];
-      const formatRange = (range, format, unit = "") => {
-        if (range.min !== null && range.max !== null && range.min === range.max) return `${format(range.min)}${unit}`;
-        if (range.min !== null && range.max !== null) return `${format(range.min)}–${format(range.max)}${unit}`;
-        if (range.min !== null) return `≥ ${format(range.min)}${unit}`;
-        return `≤ ${format(range.max)}${unit}`;
+      const assumptionLabel = (field) => {
+        const assumption = currentSearchInterpretation?.assumptions.find((item) => item.field === field);
+        if (!assumption) return "";
+        const key = assumption.currency === "EUR"
+          ? "Assumed euros"
+          : assumption.currency === "USD"
+            ? "Assumed US dollars"
+            : assumption.currency === "GBP"
+              ? "Assumed pounds"
+              : assumption.unit === "sqft"
+                ? "Assumed square feet"
+                : "Assumed square meters";
+        return ` ${t(key)}`;
       };
-      if (filters.area) {
+      const formatRange = (min, max, format, unit = "") => {
+        if (min !== null && max !== null && min === max) return `${format(min)}${unit}`;
+        if (min !== null && max !== null) return `${format(min)}–${format(max)}${unit}`;
+        if (min !== null) return `≥ ${format(min)}${unit}`;
+        return `≤ ${format(max)}${unit}`;
+      };
+      if (state.minSqm !== null || state.maxSqm !== null) {
         const unit = unitSelect.value;
         const factor = unit === "sqft" ? squareFeetPerSquareMeter : 1;
-        chips.push({ type: "area", label: formatRange(filters.area, (value) => Math.round(value * factor).toLocaleString(activeLanguage), ` ${t(unit)}`) });
+        chips.push({ type: "area", label: `${formatRange(state.minSqm, state.maxSqm, (value) => Math.round(value * factor).toLocaleString(activeLanguage), ` ${t(unit)}`)}${assumptionLabel("area")}` });
       }
-      if (filters.budget) {
-        chips.push({ type: "budget", label: formatRange(filters.budget, formatCurrency) });
+      if (state.minPrice !== null || state.maxPrice !== null) {
+        chips.push({ type: "budget", label: `${formatRange(state.minPrice, state.maxPrice, formatCurrency)}${assumptionLabel("price")}` });
       }
-      if (filters.bedrooms) {
-        chips.push({ type: "bedrooms", label: formatRange(filters.bedrooms, (value) => Math.round(value).toLocaleString(activeLanguage), ` ${t("bedsShort")}`) });
+      if (state.minBedrooms !== null || state.maxBedrooms !== null) {
+        chips.push({ type: "bedrooms", label: formatRange(state.minBedrooms, state.maxBedrooms, (value) => Math.round(value).toLocaleString(activeLanguage), ` ${t("bedsShort")}`) });
       }
-      if (filters.bathrooms) {
-        chips.push({ type: "bathrooms", label: formatRange(filters.bathrooms, (value) => Math.round(value).toLocaleString(activeLanguage), ` ${t("bathsShort")}`) });
+      if (state.minBathrooms !== null || state.maxBathrooms !== null) {
+        chips.push({ type: "bathrooms", label: formatRange(state.minBathrooms, state.maxBathrooms, (value) => Math.round(value).toLocaleString(activeLanguage), ` ${t("bathsShort")}`) });
       }
-      filters.features.forEach((feature) => chips.push({ type: "feature", value: feature, label: localizeTag(feature) }));
-      if (filters.location) chips.push({ type: "location", label: `${t("location")}: ${filters.location}` });
+      state.preferences.forEach((preference) => chips.push({ type: "preference", value: preference, label: preference }));
+      state.areas.forEach((area) => chips.push({ type: "location", value: area, label: `${t("location")}: ${area}` }));
+      currentSearchInterpretation?.unrecognized.forEach((value) => chips.push({
+        type: "unrecognized",
+        value,
+        label: t("Unrecognized: {value}").replace("{value}", value)
+      }));
       searchFilterChips.replaceChildren(...chips.map((chip) => {
         const button = document.createElement("button");
         button.type = "button";
@@ -4090,10 +4140,31 @@
     }
 
     function removeSearchFilter(type, value) {
-      const filters = currentSearchInterpretation?.filters;
-      if (!filters) return;
-      if (type === "feature") filters.features = filters.features.filter((feature) => feature !== value);
-      else if (Object.hasOwn(filters, type)) filters[type] = null;
+      if (type === "unrecognized") {
+        if (currentSearchInterpretation) {
+          currentSearchInterpretation.unrecognized = currentSearchInterpretation.unrecognized.filter((item) => item !== value);
+        }
+        renderSearchFilterChips();
+        return;
+      }
+      const nextState = { ...searchState };
+      if (type === "preference") nextState.preferences = nextState.preferences.filter((preference) => preference !== value);
+      else if (type === "location") nextState.areas = nextState.areas.filter((area) => area !== value);
+      else if (type === "area") {
+        nextState.minSqm = null;
+        nextState.maxSqm = null;
+      } else if (type === "budget") {
+        nextState.minPrice = null;
+        nextState.maxPrice = null;
+      } else if (type === "bedrooms") {
+        nextState.minBedrooms = null;
+        nextState.maxBedrooms = null;
+      } else if (type === "bathrooms") {
+        nextState.minBathrooms = null;
+        nextState.maxBathrooms = null;
+      }
+      searchState = nextState;
+      if (currentSearchInterpretation) currentSearchInterpretation.searchState = searchState;
       renderSearchFilterChips();
       searchHomes(promptInput.value);
     }
@@ -4132,17 +4203,20 @@
       if (interpretation) {
         currentSearchQuery = query;
         currentSearchInterpretation = interpretation;
+        searchState = interpretation.searchState;
       } else if (currentSearchQuery !== query || !currentSearchInterpretation) {
         currentSearchQuery = query;
-        currentSearchInterpretation = parseQuery(query, convertCurrency, activeCurrency);
+        currentSearchInterpretation = parseSearchQuery(query, searchParserOptions());
+        searchState = currentSearchInterpretation.searchState;
       }
-      const { filters, textTerms: terms } = currentSearchInterpretation;
+      const state = searchState;
+      const terms = getStateSearchTerms(state);
       renderSearchFilterChips();
       let visibleCount = 0;
 
       cards.forEach((card) => {
         const property = properties.find((item) => item.id === card.dataset.propertyId);
-        const passesFilters = Boolean(property && matchesHardFilters(property, filters));
+        const passesFilters = Boolean(property && matchesHardFilters(property, state));
         const score = property
           ? aiScores?.has(property.id)
             ? aiScores.get(property.id)
@@ -4159,11 +4233,11 @@
         }
       });
 
-      const hasCriteria = terms.length > 0 || Object.entries(filters).some(([key, value]) => key === "features" ? value.length > 0 : Boolean(value));
+      const hasCriteria = terms.length > 0 || Object.entries(state).some(([key, value]) => key === "areas" || key === "preferences" ? value.length > 0 : value !== null);
       resultsCount.textContent = hasCriteria ? `${visibleCount} ${t("homes matching")} “${query.trim()}”` : resultsText(visibleCount);
       emptyStateHeading.textContent = t("No homes match every interpreted filter.");
       emptyState.classList.toggle("hidden", visibleCount > 0);
-      if (visibleCount === 0) renderNearMisses(filters, terms);
+      if (visibleCount === 0) renderNearMisses(state, terms);
     }
 
     function parseAiSearchMatches(responseText, eligibleIds) {
@@ -4211,7 +4285,7 @@
       }
 
       if (requestId !== searchRequestId) return;
-      const interpretation = parseQuery(interpretedQuery, convertCurrency, activeCurrency);
+      const interpretation = parseSearchQuery(interpretedQuery, searchParserOptions());
       searchHomes(query, null, requestId, interpretation);
       if (!useLiveAi) {
         searchApiStatusKey = translationFailed
@@ -4223,7 +4297,7 @@
 
       searchApiStatusKey = "Searching with live AI…";
       searchApiStatus.textContent = t(searchApiStatusKey);
-      const eligibleProperties = publicListings().filter((property) => matchesHardFilters(property, interpretation.filters));
+      const eligibleProperties = publicListings().filter((property) => matchesHardFilters(property, searchState));
       if (eligibleProperties.length === 0) {
         searchApiStatusKey = "Using local smart search.";
         searchApiStatus.textContent = t(searchApiStatusKey);
