@@ -9,6 +9,7 @@ import {
 } from "../_shared/security.ts";
 
 type Message = { role: "system" | "user" | "assistant"; content: string };
+const AI_MODELS = { openai: "gpt-4o-mini", gemini: "gemini-2.5-flash" } as const;
 
 Deno.serve(async (request) => {
   const cors = corsHeaders(request);
@@ -49,7 +50,7 @@ Deno.serve(async (request) => {
       response = await fetch("https://api.openai.com/v1/chat/completions", {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
-        body: JSON.stringify({ model: "gpt-4o-mini", messages, temperature: 0.2 }),
+        body: JSON.stringify({ model: AI_MODELS.openai, messages, temperature: 0.2 }),
         signal: AbortSignal.timeout(20000)
       });
     } else {
@@ -65,7 +66,7 @@ Deno.serve(async (request) => {
         contents[0].parts[0].text = `${systemInstruction}\n\n${contents[0].parts[0].text}`;
       }
       response = await fetch(
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+        `https://generativelanguage.googleapis.com/v1beta/models/${AI_MODELS.gemini}:generateContent`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
