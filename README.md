@@ -1,3 +1,5 @@
+## Version 2 (HW2) - User Evaluation & Improvements
+* **HW2 Evaluation Report:** [HW2_Report_myHome_V2.docx](./HW2_Report_myHome_V2.docx)
 # myHome
 
 ## Deploy
